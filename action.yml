@@ -1,0 +1,41 @@
+name: 'ConformAI Compliance Linter'
+description: 'Checks codebase configurations and policies against EU AI Act and GDPR directives, posting compliance status to the dashboard.'
+branding:
+  icon: 'shield'
+  color: 'blue'
+inputs:
+  api-token:
+    description: 'ConformAI API connection token'
+    required: true
+  scan-path:
+    description: 'Workspace sub-directory folder or single file to target'
+    required: false
+    default: '.'
+  api-url:
+    description: 'Endpoint of target ConformAI server'
+    required: false
+    default: 'https://conformai.tech'
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.x'
+
+    - name: Install dependencies
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        pip install requests PyJWT cryptography pypdf python-docx
+
+    - name: Run ConformAI Scanner CLI
+      shell: bash
+      env:
+        CONFORMAI_API_TOKEN: ${{ inputs.api-token }}
+        CONFORMAI_API_URL: ${{ inputs.api-url }}
+      run: |
+        python ${{ github.action_path }}/cli.py ${{ inputs.scan-path }} \
+          --repo-name "${{ github.event.repository.name }}" \
+          --branch "${{ github.ref_name }}" \
+          --owner "${{ github.repository_owner }}"
