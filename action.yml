@@ -1,41 +1,261 @@
-name: 'ConformAI Compliance Linter'
-description: 'Checks codebase configurations and policies against EU AI Act and GDPR directives, posting compliance status to the dashboard.'
+name: "ConformAI Compliance Quality Gate"
+description: "Downloads, verifies (SHA-256 + Sigstore Cosign), and runs the zero-egress ConformAI Native Rust engine (v2.0) for EU AI Act, GDPR, ISO 27001, DORA, NIS2, PCI-DSS, and SBOM checks."
+author: "ConformAI"
+
 branding:
-  icon: 'shield'
-  color: 'blue'
+  icon: "shield"
+  color: "blue"
+
 inputs:
-  api-token:
-    description: 'ConformAI API connection token'
-    required: true
+  version:
+    description: "ConformAI native engine release tag (e.g. v2.0.0)"
+    required: false
+    default: "v2.0.0"
+  path:
+    description: "Target repository directory or file to scan"
+    required: false
+    default: "."
   scan-path:
-    description: 'Workspace sub-directory folder or single file to target'
+    description: "Legacy v1 alias for `path` (if set and `path` is default, overrides scan target)"
     required: false
-    default: '.'
+    default: ""
+  fail-on:
+    description: "Minimum severity threshold to fail CI (critical, high, warning, medium, low, none)"
+    required: false
+    default: "critical"
+  format:
+    description: "Report format (table, json, markdown, sarif)"
+    required: false
+    default: "table"
+  output:
+    description: "Optional output file path for the rendered report (e.g. conformai.sarif)"
+    required: false
+    default: ""
+  diff-base:
+    description: "Optional Git ref (e.g. origin/main) to scope scan strictly to changed PR lines"
+    required: false
+    default: ""
+  frameworks:
+    description: "Comma-separated active frameworks (e.g. eu_ai_act,gdpr,iso_27001,dora,pci_dss)"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional baseline JSON file path to suppress fingerprinted legacy findings"
+    required: false
+    default: ""
+  sbom:
+    description: "Optional output path for CycloneDX 1.5 SBOM JSON"
+    required: false
+    default: ""
+  check-cves:
+    description: "Opt-in: query OSV.dev for known CVEs in discovered lockfile dependencies (true/false)"
+    required: false
+    default: "false"
+  prohibited-licenses:
+    description: "Comma-separated prohibited dependency licenses (e.g. AGPL-3.0,GPL-3.0)"
+    required: false
+    default: ""
+  policy-tensor:
+    description: "Optional path to a pre-compiled (and optionally Ed25519-signed) .cftensor JSON artifact"
+    required: false
+    default: ""
+  verify-tensor-pubkey:
+    description: "Optional Base64 Ed25519 verifying public key for --policy-tensor"
+    required: false
+    default: ""
+  strict-policy:
+    description: "Lock out repo-level .conformai.yml context_filter relaxations (true/false)"
+    required: false
+    default: "false"
+  github-annotations:
+    description: "Emit GitHub Actions workflow annotations (true/false)"
+    required: false
+    default: "true"
+  offline:
+    description: "Enforce strict zero-network offline execution (true, false, or auto: offline unless api-token or check-cves is enabled)"
+    required: false
+    default: "auto"
+  verify-cosign:
+    description: "Verify Sigstore Cosign OIDC signature bundle before executing binary (true/false)"
+    required: false
+    default: "true"
+  release-base-url:
+    description: "Base URL hosting signed ConformAI binary releases and SHA256SUMS"
+    required: false
+    default: "https://github.com/ConformAITech/conformai-action/releases/download"
+  api-token:
+    description: "Optional ConformAI CI API token for syncing tenant rules and PR audit scorecards"
+    required: false
+    default: ""
   api-url:
-    description: 'Endpoint of target ConformAI server'
+    description: "Optional ConformAI SaaS API base URL (used only when api-token is provided)"
     required: false
-    default: 'https://conformai.tech'
+    default: "https://conformai.tech"
+
 runs:
-  using: 'composite'
+  using: "composite"
   steps:
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.x'
+    - name: Install Sigstore Cosign
+      if: inputs.verify-cosign == 'true'
+      uses: sigstore/cosign-installer@v3
 
-    - name: Install dependencies
-      shell: bash
-      run: |
-        python -m pip install --upgrade pip
-        pip install requests PyJWT cryptography pypdf python-docx
-
-    - name: Run ConformAI Scanner CLI
+    - name: Download & Cryptographically Verify ConformAI Native Binary
       shell: bash
       env:
-        CONFORMAI_API_TOKEN: ${{ inputs.api-token }}
-        CONFORMAI_API_URL: ${{ inputs.api-url }}
+        CF_VERSION: ${{ inputs.version }}
+        CF_BASE_URL: ${{ inputs.release-base-url }}
+        CF_VERIFY_COSIGN: ${{ inputs.verify-cosign }}
       run: |
-        python ${{ github.action_path }}/cli.py ${{ inputs.scan-path }} \
-          --repo-name "${{ github.event.repository.name }}" \
-          --branch "${{ github.ref_name }}" \
-          --owner "${{ github.repository_owner }}"
+        set -euo pipefail
+
+        if [[ -n "${CONFORMAI_BIN:-}" && -x "${CONFORMAI_BIN}" ]]; then
+          echo "Using pre-installed native binary at ${CONFORMAI_BIN}"
+          echo "$(dirname "${CONFORMAI_BIN}")" >> "$GITHUB_PATH"
+          exit 0
+        fi
+
+        OS_RAW="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        ARCH_RAW="$(uname -m)"
+        case "$OS_RAW" in
+          linux*)                  OS="linux" ;;
+          darwin*)                 OS="darwin" ;;
+          mingw*|msys*|cygwin*)    OS="windows" ;;
+          *) echo "Unsupported OS: ${OS_RAW}" >&2; exit 2 ;;
+        esac
+
+        case "$ARCH_RAW" in
+          x86_64|amd64) ARCH="x86_64" ;;
+          arm64|aarch64)
+            if [[ "$OS" == "darwin" ]]; then
+              ARCH="arm64"
+            else
+              ARCH="aarch64"
+            fi
+            ;;
+          *) echo "Unsupported architecture: ${ARCH_RAW}" >&2; exit 2 ;;
+        esac
+
+        LABEL="${OS}-${ARCH}"
+        if [[ "$OS" == "windows" ]]; then
+          ARCHIVE="conformai-${CF_VERSION}-${LABEL}.zip"
+        else
+          ARCHIVE="conformai-${CF_VERSION}-${LABEL}.tar.gz"
+        fi
+
+        WORK="${RUNNER_TEMP}/conformai-${CF_VERSION}"
+        mkdir -p "$WORK"
+        BASE="${CF_BASE_URL}/${CF_VERSION}"
+
+        curl --fail --silent --show-error --location --max-time 60 --retry 2 \
+          "${BASE}/${ARCHIVE}" -o "${WORK}/${ARCHIVE}"
+        curl --fail --silent --show-error --location --max-time 30 --retry 2 \
+          "${BASE}/SHA256SUMS" -o "${WORK}/SHA256SUMS"
+
+        EXPECTED_SHA="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*" f { print $1; exit }' "${WORK}/SHA256SUMS")"
+        if [[ -z "$EXPECTED_SHA" ]]; then
+          echo "ERROR: SHA256SUMS missing entry for ${ARCHIVE}" >&2
+          exit 2
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(sha256sum "${WORK}/${ARCHIVE}" | awk '{print $1}')"
+        elif command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(shasum -a 256 "${WORK}/${ARCHIVE}" | awk '{print $1}')"
+        else
+          echo "ERROR: Neither sha256sum nor shasum is available for integrity verification." >&2
+          exit 2
+        fi
+
+        if [[ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]]; then
+          echo "ERROR: SHA-256 mismatch for ${ARCHIVE} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})" >&2
+          exit 2
+        fi
+
+        if [[ "$CF_VERIFY_COSIGN" == "true" ]]; then
+          curl --fail --silent --show-error --location --max-time 30 --retry 2 \
+            "${BASE}/${ARCHIVE}.sig" -o "${WORK}/${ARCHIVE}.sig"
+          curl --fail --silent --show-error --location --max-time 30 --retry 2 \
+            "${BASE}/${ARCHIVE}.crt" -o "${WORK}/${ARCHIVE}.crt"
+          cosign verify-blob \
+            --certificate "${WORK}/${ARCHIVE}.crt" \
+            --signature "${WORK}/${ARCHIVE}.sig" \
+            --certificate-identity-regexp "https://github.com/ConformAITech/conformai-engine/.github/workflows/release.yml@refs/tags/v.*" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${WORK}/${ARCHIVE}"
+        fi
+
+        if [[ "$OS" == "windows" ]]; then
+          unzip -oq "${WORK}/${ARCHIVE}" -d "$WORK"
+        else
+          tar -xzf "${WORK}/${ARCHIVE}" -C "$WORK" conformai
+          chmod 755 "${WORK}/conformai"
+        fi
+
+        echo "${WORK}" >> "$GITHUB_PATH"
+
+    - name: Execute ConformAI Compliance Scan
+      shell: bash
+      env:
+        CF_PATH: ${{ inputs.path }}
+        CF_SCAN_PATH: ${{ inputs.scan-path }}
+        CF_FAIL_ON: ${{ inputs.fail-on }}
+        CF_FORMAT: ${{ inputs.format }}
+        CF_OUTPUT: ${{ inputs.output }}
+        CF_DIFF_BASE: ${{ inputs.diff-base }}
+        CF_FRAMEWORKS: ${{ inputs.frameworks }}
+        CF_BASELINE: ${{ inputs.baseline }}
+        CF_SBOM: ${{ inputs.sbom }}
+        CF_CHECK_CVES: ${{ inputs.check-cves }}
+        CF_PROHIBITED_LICENSES: ${{ inputs.prohibited-licenses }}
+        CF_POLICY_TENSOR: ${{ inputs.policy-tensor }}
+        CF_VERIFY_TENSOR_PUBKEY: ${{ inputs.verify-tensor-pubkey }}
+        CF_STRICT_POLICY: ${{ inputs.strict-policy }}
+        CF_GH_ANNOTATIONS: ${{ inputs.github-annotations }}
+        CF_OFFLINE: ${{ inputs.offline }}
+        CF_API_TOKEN: ${{ inputs.api-token }}
+        CF_API_URL: ${{ inputs.api-url }}
+        CF_REPO_NAME: ${{ github.repository }}
+        CF_BRANCH: ${{ github.head_ref || github.ref_name }}
+        CF_PR_NUMBER: ${{ github.event.pull_request.number }}
+        CF_COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        set -euo pipefail
+
+        TARGET_PATH="$CF_PATH"
+        if [[ -n "$CF_SCAN_PATH" && "$CF_PATH" == "." ]]; then
+          TARGET_PATH="$CF_SCAN_PATH"
+        fi
+
+        ARGS=(scan "$TARGET_PATH" --format "$CF_FORMAT" --fail-on "$CF_FAIL_ON")
+
+        [[ -n "$CF_OUTPUT" ]] && ARGS+=(--output "$CF_OUTPUT")
+        [[ -n "$CF_DIFF_BASE" ]] && ARGS+=(--diff-base "$CF_DIFF_BASE")
+        [[ -n "$CF_FRAMEWORKS" ]] && ARGS+=(--frameworks "$CF_FRAMEWORKS")
+        [[ -n "$CF_BASELINE" ]] && ARGS+=(--baseline "$CF_BASELINE")
+        [[ -n "$CF_SBOM" ]] && ARGS+=(--sbom "$CF_SBOM")
+        [[ "$CF_CHECK_CVES" == "true" ]] && ARGS+=(--check-cves)
+        [[ -n "$CF_PROHIBITED_LICENSES" ]] && ARGS+=(--prohibited-licenses "$CF_PROHIBITED_LICENSES")
+        [[ -n "$CF_POLICY_TENSOR" ]] && ARGS+=(--policy-tensor "$CF_POLICY_TENSOR")
+        [[ -n "$CF_VERIFY_TENSOR_PUBKEY" ]] && ARGS+=(--verify-tensor-pubkey "$CF_VERIFY_TENSOR_PUBKEY")
+        [[ "$CF_STRICT_POLICY" == "true" ]] && ARGS+=(--strict-policy)
+        [[ "$CF_GH_ANNOTATIONS" == "true" ]] && ARGS+=(--github-annotations)
+
+        USE_OFFLINE="false"
+        if [[ "$CF_OFFLINE" == "true" ]]; then
+          USE_OFFLINE="true"
+        elif [[ "$CF_OFFLINE" == "auto" && -z "$CF_API_TOKEN" && "$CF_CHECK_CVES" != "true" ]]; then
+          USE_OFFLINE="true"
+        fi
+
+        if [[ "$USE_OFFLINE" == "true" ]]; then
+          ARGS+=(--offline)
+        elif [[ -n "$CF_API_TOKEN" && -n "$CF_API_URL" ]]; then
+          ARGS+=(--api-url "$CF_API_URL" --api-token "$CF_API_TOKEN")
+          [[ -n "$CF_REPO_NAME" ]] && ARGS+=(--repo-name "$CF_REPO_NAME")
+          [[ -n "$CF_BRANCH" ]] && ARGS+=(--branch "$CF_BRANCH")
+          [[ -n "$CF_PR_NUMBER" ]] && ARGS+=(--pr-number "$CF_PR_NUMBER")
+          [[ -n "$CF_COMMIT_SHA" ]] && ARGS+=(--commit-sha "$CF_COMMIT_SHA")
+        fi
+
+        BIN="${CONFORMAI_BIN:-conformai}"
+        "$BIN" "${ARGS[@]}"
