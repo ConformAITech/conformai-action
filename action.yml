@@ -173,12 +173,9 @@ runs:
 
         if [[ "$CF_VERIFY_COSIGN" == "true" ]]; then
           curl --fail --silent --show-error --location --max-time 30 --retry 2 \
-            "${BASE}/${ARCHIVE}.sig" -o "${WORK}/${ARCHIVE}.sig"
-          curl --fail --silent --show-error --location --max-time 30 --retry 2 \
-            "${BASE}/${ARCHIVE}.crt" -o "${WORK}/${ARCHIVE}.crt"
+            "${BASE}/${ARCHIVE}.sigstore.json" -o "${WORK}/${ARCHIVE}.sigstore.json"
           cosign verify-blob \
-            --certificate "${WORK}/${ARCHIVE}.crt" \
-            --signature "${WORK}/${ARCHIVE}.sig" \
+            --bundle "${WORK}/${ARCHIVE}.sigstore.json" \
             --certificate-identity-regexp "https://github.com/ConformAITech/conformai-engine/.github/workflows/release.yml@refs/tags/v.*" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             "${WORK}/${ARCHIVE}"
