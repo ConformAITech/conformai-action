@@ -1,4 +1,4 @@
-# ConformAI Compliance Quality Gate (`v2.2` Native Rust Engine)
+# ConformAI Compliance Quality Gate (`v2.3` Native Rust Engine)
 
 Run deterministic, zero-code-egress statutory compliance checks (**EU AI Act**, **GDPR**, **ISO/IEC 27001**, **DORA**, **NIS2**, **PCI-DSS**, **CycloneDX 1.5 SBOM**, **IaC/Kubernetes/CI**, and **Deontic Policy Tensors**) directly inside your GitHub Actions runners.
 
@@ -34,7 +34,7 @@ jobs:
       - name: Run ConformAI Compliance Gate
         uses: ConformAITech/conformai-action@v2
         with:
-          version: "v2.2.0"
+          version: "v2.3.0"
           path: "."
           diff-base: "origin/main"
           format: "sarif"
@@ -91,7 +91,7 @@ context_filter:
 
 | Input | Description | Required | Default |
 | :--- | :--- | :--- | :--- |
-| `version` | Signed ConformAI native engine release tag. | No | `v2.2.0` |
+| `version` | Signed ConformAI native engine release tag. | No | `v2.3.0` |
 | `path` | Target repository directory or file to scan. | No | `.` |
 | `scan-path` | Legacy v1 alias for `path`. | No | `""` |
 | `fail-on` | Exit-1 severity threshold (`critical`, `high`, `warning`, `medium`, `low`, `none`). | No | `critical` |
