@@ -34,7 +34,7 @@ jobs:
       - name: Run ConformAI Compliance Gate
         uses: ConformAITech/conformai-action@v2
         with:
-          version: "v2.3.0"
+          version: "v2.4.0"
           path: "."
           diff-base: "origin/main"
           format: "sarif"
@@ -91,7 +91,7 @@ context_filter:
 
 | Input | Description | Required | Default |
 | :--- | :--- | :--- | :--- |
-| `version` | Signed ConformAI native engine release tag. | No | `v2.3.0` |
+| `version` | Signed ConformAI native engine release tag. | No | `v2.4.0` |
 | `path` | Target repository directory or file to scan. | No | `.` |
 | `scan-path` | Legacy v1 alias for `path`. | No | `""` |
 | `fail-on` | Exit-1 severity threshold (`critical`, `high`, `warning`, `medium`, `low`, `none`). | No | `critical` |
