@@ -1,5 +1,5 @@
 name: "ConformAI Compliance Quality Gate"
-description: "Downloads, verifies (SHA-256 + Sigstore Cosign), and runs the zero-egress ConformAI Native Rust engine (v2.3) for EU AI Act, GDPR, ISO 27001, DORA, NIS2, PCI-DSS, and SBOM checks."
+description: "Downloads, verifies (SHA-256 + Sigstore Cosign), and runs the zero-egress ConformAI Native Rust engine (v2.4) for EU AI Act, GDPR, ISO 27001, DORA, NIS2, PCI-DSS, and SBOM checks."
 author: "ConformAI"
 
 branding:
@@ -8,9 +8,9 @@ branding:
 
 inputs:
   version:
-    description: "ConformAI native engine release tag (e.g. v2.4.0)"
+    description: "ConformAI native engine release tag (e.g. v2.4.1)"
     required: false
-    default: "v2.4.0"
+    default: "v2.4.1"
   path:
     description: "Target repository directory or file to scan"
     required: false
