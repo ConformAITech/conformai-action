@@ -91,6 +91,26 @@ inputs:
     description: "Optional ConformAI SaaS API base URL (used only when api-token is provided)"
     required: false
     default: "https://conformai.tech"
+  mode:
+    description: "Execution mode: 'scan' (default code/IaC/SBOM scan) or 'triage' (pre-implementation ticket/issue compliance triage)"
+    required: false
+    default: "scan"
+  ticket-file:
+    description: "Optional path to a Markdown/text ticket or PRD file when mode is 'triage'"
+    required: false
+    default: ""
+  github-issue-number:
+    description: "Optional GitHub Issue number (auto-detected from GITHUB_EVENT_PATH on issues events when omitted)"
+    required: false
+    default: ""
+  github-token:
+    description: "Optional GITHUB_TOKEN used only to upsert the <!-- conformai-ticket-triage --> issue comment in triage mode"
+    required: false
+    default: ""
+  post-triage-comment:
+    description: "Idempotently create/update the <!-- conformai-ticket-triage --> comment on the GitHub Issue in triage mode (true/false)"
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
@@ -191,6 +211,7 @@ runs:
         echo "${WORK}" >> "$GITHUB_PATH"
 
     - name: Execute ConformAI Compliance Scan
+      if: inputs.mode == 'scan'
       shell: bash
       env:
         CF_PATH: ${{ inputs.path }}
@@ -256,3 +277,98 @@ runs:
 
         BIN="${CONFORMAI_BIN:-conformai}"
         "$BIN" "${ARGS[@]}"
+
+    - name: Run ConformAI Ticket Triage
+      if: inputs.mode == 'triage'
+      shell: bash
+      env:
+        CF_TICKET_FILE: ${{ inputs.ticket-file }}
+        CF_ISSUE_NUMBER: ${{ inputs.github-issue-number }}
+        CF_GH_TOKEN: ${{ inputs.github-token }}
+        CF_POST_COMMENT: ${{ inputs.post-triage-comment }}
+        CF_FRAMEWORKS: ${{ inputs.frameworks }}
+        CF_FAIL_ON: ${{ inputs.fail-on }}
+        CF_OFFLINE: ${{ inputs.offline }}
+        CF_API_TOKEN: ${{ inputs.api-token }}
+        CF_API_URL: ${{ inputs.api-url }}
+        CF_REPO_NAME: ${{ github.repository }}
+        CF_GH_API_URL: ${{ github.api_url || 'https://api.github.com' }}
+      run: |
+        set -euo pipefail
+
+        BIN="${CONFORMAI_BIN:-conformai}"
+        ISSUE_NUM="$CF_ISSUE_NUMBER"
+        ISSUE_TITLE=""
+        TMP_BODY="$(mktemp)"
+        trap 'rm -f "$TMP_BODY"' EXIT
+
+        if [[ -z "$CF_TICKET_FILE" && -n "${GITHUB_EVENT_PATH:-}" && -f "${GITHUB_EVENT_PATH}" ]]; then
+          ISSUE_META="$(python3 -c 'import json, os, sys; ev = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8")); issue = ev.get("issue") or {}; open(sys.argv[1], "w", encoding="utf-8").write(issue.get("body") or ""); print(f"{issue.get(\"number\") or \"\"}\t{issue.get(\"title\") or \"\"}")' "$TMP_BODY")"
+          [[ -z "$ISSUE_NUM" ]] && ISSUE_NUM="${ISSUE_META%%$'\t'*}"
+          ISSUE_TITLE="${ISSUE_META#*$'\t'}"
+        fi
+
+        FAIL_POLICY="blocking"
+        case "$CF_FAIL_ON" in
+          none|blocking|recommended) FAIL_POLICY="$CF_FAIL_ON" ;;
+        esac
+
+        ARGS=(triage --format markdown --fail-on "$FAIL_POLICY")
+        if [[ -n "$CF_TICKET_FILE" ]]; then
+          ARGS+=(--file "$CF_TICKET_FILE")
+        else
+          [[ -n "$ISSUE_TITLE" ]] && ARGS+=(--title "$ISSUE_TITLE")
+          ARGS+=(--file "$TMP_BODY")
+        fi
+        [[ -n "$ISSUE_NUM" && -n "$CF_REPO_NAME" ]] && ARGS+=(--ticket-key "${CF_REPO_NAME}#${ISSUE_NUM}")
+        [[ -n "$CF_FRAMEWORKS" ]] && ARGS+=(--frameworks "$CF_FRAMEWORKS")
+
+        USE_OFFLINE="false"
+        if [[ "$CF_OFFLINE" == "true" ]]; then
+          USE_OFFLINE="true"
+        elif [[ "$CF_OFFLINE" == "auto" && -z "$CF_API_TOKEN" ]]; then
+          USE_OFFLINE="true"
+        fi
+
+        if [[ "$USE_OFFLINE" == "true" ]]; then
+          ARGS+=(--offline)
+        elif [[ -n "$CF_API_TOKEN" && -n "$CF_API_URL" ]]; then
+          ARGS+=(--api --api-url "$CF_API_URL" --api-token "$CF_API_TOKEN")
+        fi
+
+        set +e
+        TRIAGE_MD="$("$BIN" "${ARGS[@]}")"
+        EXIT_CODE=$?
+        set -e
+
+        echo "$TRIAGE_MD"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          echo "$TRIAGE_MD" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [[ "$CF_POST_COMMENT" == "true" && -n "$CF_GH_TOKEN" && -n "$ISSUE_NUM" && -n "$CF_REPO_NAME" ]]; then
+          EXISTING_ID="$(curl --silent --show-error --fail \
+            -H "Authorization: Bearer ${CF_GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${CF_GH_API_URL}/repos/${CF_REPO_NAME}/issues/${ISSUE_NUM}/comments?per_page=100" | \
+            python3 -c 'import json, sys; comments = json.load(sys.stdin); print(next((str(c["id"]) for c in comments if "<!-- conformai-ticket-triage -->" in (c.get("body") or "")), ""))' || true)"
+
+          PAYLOAD="$(python3 -c 'import json, sys; print(json.dumps({"body": sys.stdin.read()}))' <<< "$TRIAGE_MD")"
+          if [[ -n "$EXISTING_ID" ]]; then
+            curl --silent --show-error --fail -X PATCH \
+              -H "Authorization: Bearer ${CF_GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              "${CF_GH_API_URL}/repos/${CF_REPO_NAME}/issues/comments/${EXISTING_ID}" >/dev/null
+          else
+            curl --silent --show-error --fail -X POST \
+              -H "Authorization: Bearer ${CF_GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" \
+              "${CF_GH_API_URL}/repos/${CF_REPO_NAME}/issues/${ISSUE_NUM}/comments" >/dev/null
+          fi
+        fi
+
+        exit "$EXIT_CODE"
