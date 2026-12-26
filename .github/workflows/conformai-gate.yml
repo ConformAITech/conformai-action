@@ -1,0 +1,117 @@
+name: ConformAI Quality Gate
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformai-action-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  compliance-gate:
+    name: ConformAI Native Engine v5.2.1 Dogfood Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 20
+          persist-credentials: false
+
+      - name: Fetch Diff Base Ref
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git fetch origin "$BASE_REF" --depth=20 2>/dev/null || true
+          fi
+
+      - name: Run ConformAI Native Scanner (v5.2.1)
+        uses: ./
+        with:
+          version: "v5.2.1"
+          path: "."
+          diff-base: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+          frameworks: "iso_27001,gdpr,eu_cra"
+          fail-on: "high"
+          format: "markdown"
+          output: "conformai-report.md"
+          # SHA-256 verified against SHA256SUMS; Cosign OIDC bundles pending release signing
+          verify-cosign: "false"
+          api-token: ${{ secrets.CONFORMAI_API_KEY }}
+          api-url: "https://conformai.tech"
+
+      - name: Sync PR Quality Gate Run to ConformAI
+        if: always()
+        env:
+          CONFORMAI_API_KEY: ${{ secrets.CONFORMAI_API_KEY }}
+          CONFORMAI_HOST: ${{ secrets.CONFORMAI_URL || 'https://conformai.tech' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_BRANCH: ${{ github.head_ref || github.ref_name }}
+          GITHUB_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login || github.actor }}
+          PR_STATE: ${{ github.event.pull_request.state || 'open' }}
+        run: |
+          set -euo pipefail
+          if [ -f conformai-report.md ]; then
+            cat conformai-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -z "${CONFORMAI_API_KEY:-}" ]; then
+            echo "CONFORMAI_API_KEY not configured for this repository — skipping SaaS gate sync."
+            exit 0
+          fi
+
+          APPROVALS=0
+          if [ -n "${PR_NUM:-}" ] && [ "$PR_NUM" != "null" ]; then
+            REVIEWS_RESP=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPO/pulls/$PR_NUM/reviews" 2>/dev/null || echo "[]")
+            APPROVALS=$(echo "$REVIEWS_RESP" | grep -o '"state":"APPROVED"' | wc -l | tr -d ' ')
+          fi
+
+          PAYLOAD=$(jq -n \
+            --arg repo_name "$GITHUB_REPO" \
+            --arg branch "$GITHUB_BRANCH" \
+            --arg commit_sha "$GITHUB_SHA" \
+            --arg pr_number "$PR_NUM" \
+            --arg pr_url "$PR_URL" \
+            --arg pr_title "$PR_TITLE" \
+            --arg pr_author "$PR_AUTHOR" \
+            --arg pr_state "$PR_STATE" \
+            --argjson approvals_count "${APPROVALS:-0}" \
+            '{
+              model_name: "ConformAI GitHub Action",
+              risk_tier: "Minimal Risk",
+              record_evaluation: true,
+              repo_metadata: {
+                provider: "github",
+                repo_name: $repo_name,
+                branch: $branch,
+                commit_sha: $commit_sha,
+                pr_number: $pr_number,
+                pr_url: $pr_url,
+                pr_title: $pr_title,
+                pr_author: $pr_author,
+                approvals_count: $approvals_count,
+                pr_state: $pr_state
+              }
+            }')
+
+          RESPONSE=$(curl -sS -X POST "$CONFORMAI_HOST/api/ci/evaluate-gate" \
+            -H "Authorization: Bearer $CONFORMAI_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+
+          echo "ConformAI Gate Response: $RESPONSE"
