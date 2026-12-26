@@ -32,9 +32,9 @@ jobs:
           fetch-depth: 0
 
       - name: Run ConformAI Compliance Gate
-        uses: ConformAITech/conformai-action@v5.2.1
+        uses: ConformAITech/conformai-action@v5.2.2
         with:
-          version: "v5.2.1"
+          version: "v5.2.2"
           path: "."
           diff-base: "origin/main"
           format: "sarif"
@@ -91,7 +91,7 @@ context_filter:
 
 | Input | Description | Required | Default |
 | :--- | :--- | :--- | :--- |
-| `version` | Signed ConformAI native engine release tag. | No | `v5.2.1` |
+| `version` | Signed ConformAI native engine release tag. | No | `v5.2.2` |
 | `path` | Target repository directory or file to scan. | No | `.` |
 | `scan-path` | Legacy v1 alias for `path`. | No | `""` |
 | `fail-on` | Exit-1 severity threshold (`critical`, `high`, `warning`, `medium`, `low`, `none`). | No | `critical` |

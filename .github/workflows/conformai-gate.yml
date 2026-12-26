@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   compliance-gate:
-    name: ConformAI Native Engine v5.2.1 Dogfood Gate
+    name: ConformAI Native Engine v5.2.2 Dogfood Gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -33,11 +33,12 @@ jobs:
             git fetch origin "$BASE_REF" --depth=20 2>/dev/null || true
           fi
 
-      - name: Run ConformAI Native Scanner (v5.2.1)
+      - name: Run ConformAI Native Scanner (v5.2.2)
         uses: ./
         with:
-          version: "v5.2.1"
+          version: "v5.2.2"
           path: "."
+          diff-base: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
           frameworks: "iso_27001,gdpr,eu_cra"
           fail-on: "high"
           format: "markdown"
