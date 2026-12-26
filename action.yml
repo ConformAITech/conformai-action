@@ -8,9 +8,9 @@ branding:
 
 inputs:
   version:
-    description: "ConformAI native engine release tag (e.g. v5.2.1)"
+    description: "ConformAI native engine release tag (e.g. v5.2.2)"
     required: false
-    default: "v5.2.1"
+    default: "v5.2.2"
   path:
     description: "Target repository directory or file to scan"
     required: false

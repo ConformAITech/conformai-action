@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   compliance-gate:
-    name: ConformAI Native Engine v5.2.1 Dogfood Gate
+    name: ConformAI Native Engine v5.2.2 Dogfood Gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -33,11 +33,12 @@ jobs:
             git fetch origin "$BASE_REF" --depth=20 2>/dev/null || true
           fi
 
-      - name: Run ConformAI Native Scanner (v5.2.1)
+      - name: Run ConformAI Native Scanner (v5.2.2)
         uses: ./
         with:
-          version: "v5.2.1"
+          version: "v5.2.2"
           path: "."
+          diff-base: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
           frameworks: "iso_27001,gdpr,eu_cra"
           fail-on: "high"
           format: "markdown"
@@ -77,7 +78,7 @@ jobs:
             REVIEWS_RESP=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "$GITHUB_API_URL/repos/$GITHUB_REPO/pulls/$PR_NUM/reviews" 2>/dev/null || echo "[]")
-            APPROVALS=$(echo "$REVIEWS_RESP" | grep -o '"state":"APPROVED"' | wc -l | tr -d ' ')
+            APPROVALS=$(printf '%s' "$REVIEWS_RESP" | jq '[.[]? | select(.state == "APPROVED")] | length' 2>/dev/null || echo 0)
           fi
 
           PAYLOAD=$(jq -n \
